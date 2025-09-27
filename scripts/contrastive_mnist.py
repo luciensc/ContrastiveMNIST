@@ -264,9 +264,9 @@ def plot_training_and_knn(history: History, output_path: Path) -> None:
     if history.contrastive:
         ax_loss.plot(history.epochs, history.contrastive, marker="d", label="Contrastive")
     if history.reconstruction:
-        ax_loss.plot(history.epochs, history.reconstruction, marker="s", label="Recon MSE")
+        ax_loss.plot(history.epochs, history.reconstruction, marker="s", label="Recon (w)")
     if history.hinge:
-        ax_loss.plot(history.epochs, history.hinge, marker="^", label="Hinge")
+        ax_loss.plot(history.epochs, history.hinge, marker="^", label="Hinge (w)")
     ax_loss.set_xlabel("Epoch")
     ax_loss.set_ylabel("Loss value")
     ax_loss.set_title("Training losses")
@@ -481,8 +481,10 @@ def train(config: TrainConfig) -> None:
         history.add_loss(epoch, epoch_loss)
         epoch_contrastive = running_contrastive / len(train_loader)
         history.add_contrastive(epoch_contrastive)
-        epoch_recon = running_recon / len(train_loader)
-        epoch_hinge = running_hinge / len(train_loader)
+        epoch_recon_raw = running_recon / len(train_loader)
+        epoch_hinge_raw = running_hinge / len(train_loader)
+        epoch_recon = config.reconstruction_weight * epoch_recon_raw
+        epoch_hinge = config.hinge_weight * epoch_hinge_raw
         history.add_reconstruction(epoch_recon)
         history.add_hinge(epoch_hinge)
 
@@ -513,7 +515,8 @@ def train(config: TrainConfig) -> None:
 
         print(
             f"Epoch {epoch:03d}: total={epoch_loss:.4f}, contrastive={epoch_contrastive:.4f}, "
-            f"recon={epoch_recon:.4f}, hinge={epoch_hinge:.4f}"
+            f"recon={epoch_recon:.4f} (raw {epoch_recon_raw:.4f}), "
+            f"hinge={epoch_hinge:.4f} (raw {epoch_hinge_raw:.4f})"
         )
         if epoch == 1 or epoch % config.eval_interval == 0:
             if knn_results:
@@ -556,7 +559,7 @@ if __name__ == "__main__":
         lr=1e-3,
         epochs=500,
         eval_interval=5,
-        reconstruction_weight=3,
+        reconstruction_weight=10,
         hinge_weight=1
     )
     main(run_config)
