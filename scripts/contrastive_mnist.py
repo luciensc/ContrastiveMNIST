@@ -37,7 +37,7 @@ class TrainConfig:
     batch_size: int = 256
     epochs: int = 50
     eval_interval: int = 5
-    temperature: float = 1
+    temperature: float = 1.0
     lr: float = 1e-3
     weight_decay: float = 1e-4
     projection_dim: int = 2
@@ -45,11 +45,13 @@ class TrainConfig:
     knn_k_values: Tuple[int, ...] = (1, 5, 20)
     knn_val_samples: int = 5_000
     latent_plot_samples: int = 1_000
-    latent_plot_images: int = 40
+    latent_plot_images: int = 100
     num_workers: int = 0
     seed: int = 13
     train_subset_size: int = 1_000
     normalize_projection: bool = False
+    reconstruction_weight: float = 0.1
+    hinge_weight: float = 0.05
     run_name: str | None = None
     cuda: bool = torch.cuda.is_available()
 
@@ -60,12 +62,18 @@ class History:
 
     epochs: List[int]
     loss: List[float]
+    contrastive: List[float]
+    reconstruction: List[float]
+    hinge: List[float]
     knn_k_values: Tuple[int, ...]
     knn_accuracy: Dict[int, List[Tuple[int, float]]]
 
     def __init__(self, knn_k_values: Iterable[int]) -> None:
         self.epochs = []
         self.loss = []
+        self.contrastive = []
+        self.reconstruction = []
+        self.hinge = []
         unique_sorted = tuple(sorted({int(k) for k in knn_k_values}))
         if not unique_sorted:
             raise ValueError("knn_k_values must contain at least one k")
@@ -75,6 +83,15 @@ class History:
     def add_loss(self, epoch: int, value: float) -> None:
         self.epochs.append(epoch)
         self.loss.append(value)
+
+    def add_contrastive(self, value: float) -> None:
+        self.contrastive.append(value)
+
+    def add_reconstruction(self, value: float) -> None:
+        self.reconstruction.append(value)
+
+    def add_hinge(self, value: float) -> None:
+        self.hinge.append(value)
 
     def add_knn_accuracy(self, epoch: int, values: Dict[int, float]) -> None:
         for k, accuracy in values.items():
@@ -120,6 +137,24 @@ class TinyMNISTProjector(nn.Module):
         return z
 
 
+class TinyMNISTDecoder(nn.Module):
+    """Mirrors the projector and reconstructs digits from latent codes."""
+
+    def __init__(self, projection_dim: int = 2, hidden_dim: int = 128) -> None:
+        super().__init__()
+        self.network = nn.Sequential(
+            nn.Linear(projection_dim, hidden_dim),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden_dim, 28 * 28),
+        )
+
+    def forward(self, z: torch.Tensor) -> torch.Tensor:
+        recon = self.network(z)
+        return recon.view(-1, 1, 28, 28)
+
+
 def info_nce_loss(
     z_one: torch.Tensor,
     z_two: torch.Tensor,
@@ -147,6 +182,12 @@ def info_nce_loss(
     labels = torch.zeros(2 * batch_size, dtype=torch.long, device=similarity.device)
 
     return F.cross_entropy(logits, labels)
+
+
+def hinge_penalty(z: torch.Tensor) -> torch.Tensor:
+    norms = z.norm(dim=1)
+    overflow = F.relu(norms - 1.0)
+    return (overflow ** 2).mean()
 
 
 def compute_embeddings(
@@ -194,7 +235,6 @@ def knn_accuracy(
 
     max_k = unique_k[-1]
 
-    # Compute pairwise distances in chunks to limit memory footprint.
     num_test = test_embeddings.shape[0]
     chunk_size = max(1, min(512, num_test))
     predictions: Dict[int, List[torch.Tensor]] = {k: [] for k in unique_k}
@@ -220,11 +260,18 @@ def knn_accuracy(
 def plot_training_and_knn(history: History, output_path: Path) -> None:
     fig, (ax_loss, ax_knn) = plt.subplots(1, 2, figsize=(12, 4))
 
-    ax_loss.plot(history.epochs, history.loss, marker="o")
+    ax_loss.plot(history.epochs, history.loss, marker="o", label="Total")
+    if history.contrastive:
+        ax_loss.plot(history.epochs, history.contrastive, marker="d", label="Contrastive")
+    if history.reconstruction:
+        ax_loss.plot(history.epochs, history.reconstruction, marker="s", label="Recon MSE")
+    if history.hinge:
+        ax_loss.plot(history.epochs, history.hinge, marker="^", label="Hinge")
     ax_loss.set_xlabel("Epoch")
-    ax_loss.set_ylabel("InfoNCE loss")
-    ax_loss.set_title("Training loss")
+    ax_loss.set_ylabel("Loss value")
+    ax_loss.set_title("Training losses")
     ax_loss.grid(True, linestyle="--", linewidth=0.5, alpha=0.5)
+    ax_loss.legend(loc="best")
 
     has_knn = False
     for k in history.knn_k_values:
@@ -367,7 +414,17 @@ def train(config: TrainConfig) -> None:
     )
     model.to(device)
 
-    optimizer = torch.optim.Adam(model.parameters(), lr=config.lr, weight_decay=config.weight_decay)
+    decoder = TinyMNISTDecoder(
+        projection_dim=config.projection_dim,
+        hidden_dim=config.hidden_dim,
+    )
+    decoder.to(device)
+
+    optimizer = torch.optim.Adam(
+        list(model.parameters()) + list(decoder.parameters()),
+        lr=config.lr,
+        weight_decay=config.weight_decay,
+    )
 
     history = History(config.knn_k_values)
 
@@ -376,6 +433,9 @@ def train(config: TrainConfig) -> None:
     for epoch in range(1, config.epochs + 1):
         model.train()
         running_loss = 0.0
+        running_contrastive = 0.0
+        running_recon = 0.0
+        running_hinge = 0.0
         knn_results: Dict[int, float] = {}
 
         for batch in train_loader:
@@ -386,11 +446,26 @@ def train(config: TrainConfig) -> None:
             z_one = model(x_one)
             z_two = model(x_two)
 
-            loss = info_nce_loss(
+            recon_one = decoder(z_one)
+            recon_two = decoder(z_two)
+
+            reconstruction_loss = 0.5 * (
+                F.mse_loss(recon_one, x_one) + F.mse_loss(recon_two, x_two)
+            )
+
+            hinge_loss = hinge_penalty(torch.cat([z_one, z_two], dim=0))
+
+            contrastive_loss = info_nce_loss(
                 z_one,
                 z_two,
                 temperature=config.temperature,
                 normalize=config.normalize_projection,
+            )
+
+            loss = (
+                contrastive_loss
+                + config.reconstruction_weight * reconstruction_loss
+                + config.hinge_weight * hinge_loss
             )
 
             optimizer.zero_grad(set_to_none=True)
@@ -398,9 +473,18 @@ def train(config: TrainConfig) -> None:
             optimizer.step()
 
             running_loss += loss.item()
+            running_contrastive += contrastive_loss.item()
+            running_recon += reconstruction_loss.item()
+            running_hinge += hinge_loss.item()
 
         epoch_loss = running_loss / len(train_loader)
         history.add_loss(epoch, epoch_loss)
+        epoch_contrastive = running_contrastive / len(train_loader)
+        history.add_contrastive(epoch_contrastive)
+        epoch_recon = running_recon / len(train_loader)
+        epoch_hinge = running_hinge / len(train_loader)
+        history.add_reconstruction(epoch_recon)
+        history.add_hinge(epoch_hinge)
 
         if epoch == 1 or epoch % config.eval_interval == 0:
             train_embeddings, train_labels, _ = compute_embeddings(model, eval_train_loader, device)
@@ -427,7 +511,10 @@ def train(config: TrainConfig) -> None:
 
             plot_embedding_norms(test_embeddings, run_output_dir / "embedding_norms.png")
 
-        print(f"Epoch {epoch:03d}: loss={epoch_loss:.4f}")
+        print(
+            f"Epoch {epoch:03d}: total={epoch_loss:.4f}, contrastive={epoch_contrastive:.4f}, "
+            f"recon={epoch_recon:.4f}, hinge={epoch_hinge:.4f}"
+        )
         if epoch == 1 or epoch % config.eval_interval == 0:
             if knn_results:
                 formatted = "; ".join(
@@ -437,16 +524,21 @@ def train(config: TrainConfig) -> None:
 
     torch.save({
         "model_state": model.state_dict(),
+        "decoder_state": decoder.state_dict(),
         "config": asdict(config),
         "history": {
             "epochs": history.epochs,
             "loss": history.loss,
+            "contrastive": history.contrastive,
+            "reconstruction": history.reconstruction,
+            "hinge": history.hinge,
             "knn_k_values": list(history.knn_k_values),
             "knn_accuracy": {k: v for k, v in history.knn_accuracy.items()},
         },
     }, run_output_dir / "checkpoint.pt")
 
     print(f"Artifacts for this run stored in {run_output_dir}")
+
 
 def main(config: TrainConfig | None = None) -> None:
     """Run the contrastive learner with either a provided or default configuration."""
@@ -464,7 +556,7 @@ if __name__ == "__main__":
         lr=1e-3,
         epochs=500,
         eval_interval=5,
-        latent_plot_images=100,
-        cuda=False,
+        reconstruction_weight=3,
+        hinge_weight=1
     )
     main(run_config)
