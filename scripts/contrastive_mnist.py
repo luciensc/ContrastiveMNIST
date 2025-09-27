@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass, asdict
+from datetime import datetime
 from pathlib import Path
-from typing import List, Tuple
+from typing import Dict, Iterable, List, Sequence, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -36,20 +37,20 @@ class TrainConfig:
     batch_size: int = 256
     epochs: int = 50
     eval_interval: int = 5
-    temperature: float = 0.2
+    temperature: float = 1
     lr: float = 1e-3
     weight_decay: float = 1e-4
     projection_dim: int = 2
     hidden_dim: int = 128
-    knn_k: int = 5
-    knn_train_samples: int = 10_000
-    knn_val_samples: int = 2_000
+    knn_k_values: Tuple[int, ...] = (1, 5, 20)
+    knn_val_samples: int = 5_000
     latent_plot_samples: int = 1_000
     latent_plot_images: int = 40
     num_workers: int = 0
     seed: int = 13
     train_subset_size: int = 1_000
     normalize_projection: bool = False
+    run_name: str | None = None
     cuda: bool = torch.cuda.is_available()
 
 
@@ -59,19 +60,29 @@ class History:
 
     epochs: List[int]
     loss: List[float]
-    knn_accuracy: List[Tuple[int, float]]
+    knn_k_values: Tuple[int, ...]
+    knn_accuracy: Dict[int, List[Tuple[int, float]]]
 
-    def __init__(self) -> None:
+    def __init__(self, knn_k_values: Iterable[int]) -> None:
         self.epochs = []
         self.loss = []
-        self.knn_accuracy = []
+        unique_sorted = tuple(sorted({int(k) for k in knn_k_values}))
+        if not unique_sorted:
+            raise ValueError("knn_k_values must contain at least one k")
+        self.knn_k_values = unique_sorted
+        self.knn_accuracy = {k: [] for k in self.knn_k_values}
 
     def add_loss(self, epoch: int, value: float) -> None:
         self.epochs.append(epoch)
         self.loss.append(value)
 
-    def add_knn_accuracy(self, epoch: int, value: float) -> None:
-        self.knn_accuracy.append((epoch, value))
+    def add_knn_accuracy(self, epoch: int, values: Dict[int, float]) -> None:
+        for k, accuracy in values.items():
+            if k in self.knn_accuracy:
+                self.knn_accuracy[k].append((epoch, accuracy))
+
+    def has_knn(self) -> bool:
+        return any(self.knn_accuracy[k] for k in self.knn_k_values)
 
 
 def set_seed(seed: int) -> None:
@@ -167,28 +178,43 @@ def knn_accuracy(
     train_labels: torch.Tensor,
     test_embeddings: torch.Tensor,
     test_labels: torch.Tensor,
-    k: int,
-) -> float:
+    k_values: Sequence[int],
+) -> Dict[int, float]:
     if train_embeddings.shape[0] == 0 or test_embeddings.shape[0] == 0:
-        return float("nan")
+        return {int(k): float("nan") for k in k_values}
+
+    unique_k = sorted({int(k) for k in k_values if int(k) > 0})
+    if not unique_k:
+        return {}
+
+    max_available = train_embeddings.shape[0]
+    unique_k = [k for k in unique_k if k <= max_available]
+    if not unique_k:
+        return {}
+
+    max_k = unique_k[-1]
 
     # Compute pairwise distances in chunks to limit memory footprint.
     num_test = test_embeddings.shape[0]
     chunk_size = max(1, min(512, num_test))
-    predictions: List[int] = []
+    predictions: Dict[int, List[torch.Tensor]] = {k: [] for k in unique_k}
 
     for start in range(0, num_test, chunk_size):
         end = min(start + chunk_size, num_test)
         chunk = test_embeddings[start:end]
         distances = torch.cdist(chunk, train_embeddings)
-        knn_indices = distances.topk(k=k, largest=False).indices
+        knn_indices = distances.topk(k=max_k, largest=False).indices
         votes = train_labels[knn_indices]
-        majority = votes.mode(dim=1).values
-        predictions.append(majority)
 
-    predicted = torch.cat(predictions, dim=0)
-    accuracy = (predicted == test_labels).float().mean().item()
-    return accuracy
+        for k in unique_k:
+            majority = votes[:, :k].mode(dim=1).values
+            predictions[k].append(majority)
+
+    accuracies: Dict[int, float] = {}
+    for k, chunks in predictions.items():
+        predicted = torch.cat(chunks, dim=0)
+        accuracies[k] = (predicted == test_labels).float().mean().item()
+    return accuracies
 
 
 def plot_training_and_knn(history: History, output_path: Path) -> None:
@@ -200,10 +226,18 @@ def plot_training_and_knn(history: History, output_path: Path) -> None:
     ax_loss.set_title("Training loss")
     ax_loss.grid(True, linestyle="--", linewidth=0.5, alpha=0.5)
 
-    if history.knn_accuracy:
-        epochs, accuracies = zip(*history.knn_accuracy)
-        ax_knn.plot(epochs, accuracies, marker="o", color="tab:green")
+    has_knn = False
+    for k in history.knn_k_values:
+        series = history.knn_accuracy.get(k)
+        if not series:
+            continue
+        epochs, accuracies = zip(*series)
+        ax_knn.plot(epochs, accuracies, marker="o", label=f"k={k}")
+        has_knn = True
+
+    if has_knn:
         ax_knn.set_ylim(0, 1.0)
+        ax_knn.legend(loc="best")
     else:
         ax_knn.text(0.5, 0.5, "No k-NN results yet", ha="center", va="center")
 
@@ -289,8 +323,21 @@ def plot_embedding_norms(embeddings: torch.Tensor, output_path: Path) -> None:
 
 def train(config: TrainConfig) -> None:
     device = torch.device("cuda" if config.cuda and torch.cuda.is_available() else "cpu")
-    output_dir = Path(config.output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
+    base_output_dir = Path(config.output_dir)
+    base_output_dir.mkdir(parents=True, exist_ok=True)
+
+    if config.run_name:
+        candidate = config.run_name
+    else:
+        candidate = datetime.now().strftime("run_%Y%m%d_%H%M%S")
+
+    run_output_dir = base_output_dir / candidate
+    suffix = 1
+    while run_output_dir.exists():
+        run_output_dir = base_output_dir / f"{candidate}_{suffix:02d}"
+        suffix += 1
+
+    run_output_dir.mkdir(parents=True, exist_ok=False)
 
     set_seed(config.seed)
 
@@ -303,7 +350,6 @@ def train(config: TrainConfig) -> None:
     eval_train_dataset = SingleViewDataset(train_base, eval_transform)
     eval_test_dataset = SingleViewDataset(test_base, eval_transform)
 
-    eval_train_dataset = maybe_subset(eval_train_dataset, config.knn_train_samples)
     eval_test_dataset = maybe_subset(eval_test_dataset, config.knn_val_samples)
 
     train_loader, eval_train_loader, eval_test_loader = build_dataloaders(
@@ -323,13 +369,14 @@ def train(config: TrainConfig) -> None:
 
     optimizer = torch.optim.Adam(model.parameters(), lr=config.lr, weight_decay=config.weight_decay)
 
-    history = History()
+    history = History(config.knn_k_values)
 
-    plot_augmentations(train_base, augmentation_transform, output_dir / "augmentation_examples.png")
+    plot_augmentations(train_base, augmentation_transform, run_output_dir / "augmentation_examples.png")
 
     for epoch in range(1, config.epochs + 1):
         model.train()
         running_loss = 0.0
+        knn_results: Dict[int, float] = {}
 
         for batch in train_loader:
             x_one, x_two, _ = batch
@@ -359,24 +406,34 @@ def train(config: TrainConfig) -> None:
             train_embeddings, train_labels, _ = compute_embeddings(model, eval_train_loader, device)
             test_embeddings, test_labels, test_inputs = compute_embeddings(model, eval_test_loader, device)
 
-            accuracy = knn_accuracy(train_embeddings, train_labels, test_embeddings, test_labels, k=config.knn_k)
-            history.add_knn_accuracy(epoch, accuracy)
+            knn_results = knn_accuracy(
+                train_embeddings,
+                train_labels,
+                test_embeddings,
+                test_labels,
+                k_values=config.knn_k_values,
+            )
+            history.add_knn_accuracy(epoch, knn_results)
 
-            plot_training_and_knn(history, output_dir / "training_knn.png")
+            plot_training_and_knn(history, run_output_dir / "training_knn.png")
 
             plot_latent_space(
                 test_embeddings[: config.latent_plot_samples],
                 test_labels[: config.latent_plot_samples],
                 test_inputs[: config.latent_plot_samples],
-                output_dir / f"latent_epoch_{epoch:04d}.png",
+                run_output_dir / f"latent_epoch_{epoch:04d}.png",
                 max_images=config.latent_plot_images,
             )
 
-            plot_embedding_norms(test_embeddings, output_dir / "embedding_norms.png")
+            plot_embedding_norms(test_embeddings, run_output_dir / "embedding_norms.png")
 
         print(f"Epoch {epoch:03d}: loss={epoch_loss:.4f}")
-        if history.knn_accuracy and history.knn_accuracy[-1][0] == epoch:
-            print(f"  Validation k-NN accuracy: {history.knn_accuracy[-1][1] * 100:.2f}%")
+        if epoch == 1 or epoch % config.eval_interval == 0:
+            if knn_results:
+                formatted = "; ".join(
+                    f"k={k}: {acc * 100:.2f}%" for k, acc in sorted(knn_results.items())
+                )
+                print(f"  Validation k-NN accuracy -> {formatted}")
 
     torch.save({
         "model_state": model.state_dict(),
@@ -384,9 +441,12 @@ def train(config: TrainConfig) -> None:
         "history": {
             "epochs": history.epochs,
             "loss": history.loss,
-            "knn_accuracy": history.knn_accuracy,
+            "knn_k_values": list(history.knn_k_values),
+            "knn_accuracy": {k: v for k, v in history.knn_accuracy.items()},
         },
-    }, output_dir / "checkpoint.pt")
+    }, run_output_dir / "checkpoint.pt")
+
+    print(f"Artifacts for this run stored in {run_output_dir}")
 
 def main(config: TrainConfig | None = None) -> None:
     """Run the contrastive learner with either a provided or default configuration."""
@@ -400,8 +460,10 @@ if __name__ == "__main__":
     run_config = TrainConfig(
         # data_dir="./data",
         # output_dir="./outputs",
-        epochs=20,
-        eval_interval=1,
+        train_subset_size=5_000,
+        lr=1e-3,
+        epochs=500,
+        eval_interval=5,
         latent_plot_images=100,
         cuda=False,
     )
