@@ -50,6 +50,7 @@ class TrainConfig:
     seed: int = 13
     train_subset_size: int = 1_000
     normalize_projection: bool = False
+    contrastive_weight: float = 1.0
     reconstruction_weight: float = 0.1
     hinge_weight: float = 0.05
     run_name: str | None = None
@@ -414,14 +415,20 @@ def train(config: TrainConfig) -> None:
     )
     model.to(device)
 
-    decoder = TinyMNISTDecoder(
-        projection_dim=config.projection_dim,
-        hidden_dim=config.hidden_dim,
-    )
-    decoder.to(device)
+    decoder: TinyMNISTDecoder | None = None
+    if config.reconstruction_weight > 0:
+        decoder = TinyMNISTDecoder(
+            projection_dim=config.projection_dim,
+            hidden_dim=config.hidden_dim,
+        )
+        decoder.to(device)
+
+    params: List[torch.nn.Parameter] = list(model.parameters())
+    if decoder is not None:
+        params += list(decoder.parameters())
 
     optimizer = torch.optim.Adam(
-        list(model.parameters()) + list(decoder.parameters()),
+        params,
         lr=config.lr,
         weight_decay=config.weight_decay,
     )
@@ -446,27 +453,35 @@ def train(config: TrainConfig) -> None:
             z_one = model(x_one)
             z_two = model(x_two)
 
-            recon_one = decoder(z_one)
-            recon_two = decoder(z_two)
+            if decoder is not None:
+                recon_one = decoder(z_one)
+                recon_two = decoder(z_two)
+                reconstruction_loss = 0.5 * (
+                    F.mse_loss(recon_one, x_one) + F.mse_loss(recon_two, x_two)
+                )
+            else:
+                reconstruction_loss = torch.tensor(0.0, device=device)
 
-            reconstruction_loss = 0.5 * (
-                F.mse_loss(recon_one, x_one) + F.mse_loss(recon_two, x_two)
-            )
+            if config.hinge_weight > 0:
+                hinge_loss = hinge_penalty(torch.cat([z_one, z_two], dim=0))
+            else:
+                hinge_loss = torch.tensor(0.0, device=device)
 
-            hinge_loss = hinge_penalty(torch.cat([z_one, z_two], dim=0))
+            if config.contrastive_weight > 0:
+                contrastive_loss = info_nce_loss(
+                    z_one,
+                    z_two,
+                    temperature=config.temperature,
+                    normalize=config.normalize_projection,
+                )
+            else:
+                contrastive_loss = torch.tensor(0.0, device=device)
 
-            contrastive_loss = info_nce_loss(
-                z_one,
-                z_two,
-                temperature=config.temperature,
-                normalize=config.normalize_projection,
-            )
+            weighted_contrastive = config.contrastive_weight * contrastive_loss
+            weighted_recon = config.reconstruction_weight * reconstruction_loss
+            weighted_hinge = config.hinge_weight * hinge_loss
 
-            loss = (
-                contrastive_loss
-                + config.reconstruction_weight * reconstruction_loss
-                + config.hinge_weight * hinge_loss
-            )
+            loss = weighted_contrastive + weighted_recon + weighted_hinge
 
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
@@ -479,7 +494,8 @@ def train(config: TrainConfig) -> None:
 
         epoch_loss = running_loss / len(train_loader)
         history.add_loss(epoch, epoch_loss)
-        epoch_contrastive = running_contrastive / len(train_loader)
+        epoch_contrastive_raw = running_contrastive / len(train_loader)
+        epoch_contrastive = config.contrastive_weight * epoch_contrastive_raw
         history.add_contrastive(epoch_contrastive)
         epoch_recon_raw = running_recon / len(train_loader)
         epoch_hinge_raw = running_hinge / len(train_loader)
@@ -514,7 +530,7 @@ def train(config: TrainConfig) -> None:
             plot_embedding_norms(test_embeddings, run_output_dir / "embedding_norms.png")
 
         print(
-            f"Epoch {epoch:03d}: total={epoch_loss:.4f}, contrastive={epoch_contrastive:.4f}, "
+            f"Epoch {epoch:03d}: total={epoch_loss:.4f}, contrastive={epoch_contrastive:.4f} (raw {epoch_contrastive_raw:.4f}), "
             f"recon={epoch_recon:.4f} (raw {epoch_recon_raw:.4f}), "
             f"hinge={epoch_hinge:.4f} (raw {epoch_hinge_raw:.4f})"
         )
@@ -527,7 +543,7 @@ def train(config: TrainConfig) -> None:
 
     torch.save({
         "model_state": model.state_dict(),
-        "decoder_state": decoder.state_dict(),
+        "decoder_state": decoder.state_dict() if decoder is not None else None,
         "config": asdict(config),
         "history": {
             "epochs": history.epochs,
