@@ -1,8 +1,7 @@
-#!/usr/bin/env python3
+# using pytorch_env, py 3.10
 """Contrastive learning baseline on MNIST with a tiny 2D projection head."""
 from __future__ import annotations
 
-import os
 import random
 from dataclasses import dataclass, asdict
 from pathlib import Path
@@ -14,8 +13,18 @@ import torch
 import torch.nn.functional as F
 from matplotlib.offsetbox import AnnotationBbox, OffsetImage
 from torch import nn
-from torch.utils.data import DataLoader, Dataset, Subset
-from torchvision import datasets, transforms
+from torch.utils.data import DataLoader
+
+from data_utils import (
+    ContrastivePairDataset,
+    SingleViewDataset,
+    build_dataloaders,
+    build_transforms,
+    denormalize,
+    maybe_subset,
+    plot_augmentations,
+    prepare_datasets,
+)
 
 
 @dataclass
@@ -39,6 +48,8 @@ class TrainConfig:
     latent_plot_images: int = 40
     num_workers: int = 0
     seed: int = 13
+    train_subset_size: int = 1_000
+    normalize_projection: bool = False
     cuda: bool = torch.cuda.is_available()
 
 
@@ -71,43 +82,17 @@ def set_seed(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
-class ContrastivePairDataset(Dataset):
-    """Returns two augmented views of the same MNIST digit."""
-
-    def __init__(self, base_dataset: Dataset, transform: transforms.Compose) -> None:
-        self.base_dataset = base_dataset
-        self.transform = transform
-
-    def __len__(self) -> int:
-        return len(self.base_dataset)
-
-    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor, int]:
-        image, label = self.base_dataset[idx]
-        view_one = self.transform(image)
-        view_two = self.transform(image)
-        return view_one, view_two, label
-
-
-class SingleViewDataset(Dataset):
-    """Applies a single transform to each sample, used for evaluation."""
-
-    def __init__(self, base_dataset: Dataset, transform: transforms.Compose) -> None:
-        self.base_dataset = base_dataset
-        self.transform = transform
-
-    def __len__(self) -> int:
-        return len(self.base_dataset)
-
-    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, int]:
-        image, label = self.base_dataset[idx]
-        return self.transform(image), label
-
-
 class TinyMNISTProjector(nn.Module):
     """Very small MLP projecting 28x28 digits into a 2D latent space."""
 
-    def __init__(self, projection_dim: int = 2, hidden_dim: int = 128) -> None:
+    def __init__(
+        self,
+        projection_dim: int = 2,
+        hidden_dim: int = 128,
+        normalize_output: bool = False,
+    ) -> None:
         super().__init__()
+        self.normalize_output = normalize_output
         self.network = nn.Sequential(
             nn.Flatten(),
             nn.Linear(28 * 28, hidden_dim),
@@ -119,13 +104,21 @@ class TinyMNISTProjector(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         z = self.network(x)
-        return F.normalize(z, dim=1)
+        if self.normalize_output:
+            return F.normalize(z, dim=1)
+        return z
 
 
-def info_nce_loss(z_one: torch.Tensor, z_two: torch.Tensor, temperature: float) -> torch.Tensor:
+def info_nce_loss(
+    z_one: torch.Tensor,
+    z_two: torch.Tensor,
+    temperature: float,
+    normalize: bool,
+) -> torch.Tensor:
     batch_size = z_one.shape[0]
     representations = torch.cat([z_one, z_two], dim=0)
-    representations = F.normalize(representations, dim=1)
+    if normalize:
+        representations = F.normalize(representations, dim=1)
 
     similarity = representations @ representations.T
     similarity = similarity / temperature
@@ -143,69 +136,6 @@ def info_nce_loss(z_one: torch.Tensor, z_two: torch.Tensor, temperature: float) 
     labels = torch.zeros(2 * batch_size, dtype=torch.long, device=similarity.device)
 
     return F.cross_entropy(logits, labels)
-
-
-def build_transforms() -> Tuple[transforms.Compose, transforms.Compose]:
-    augmentation = transforms.Compose(
-        [
-            transforms.RandomApply([transforms.RandomRotation(degrees=15, fill=0)], p=0.8),
-            transforms.RandomAffine(degrees=0, translate=(0.1, 0.1), fill=0),
-            transforms.RandomPerspective(distortion_scale=0.3, p=0.2),
-            transforms.RandomApply([transforms.GaussianBlur(kernel_size=3)], p=0.3),
-            transforms.ToTensor(),
-            transforms.Normalize(mean=(0.5,), std=(0.5,)),
-        ]
-    )
-
-    evaluate = transforms.Compose(
-        [
-            transforms.ToTensor(),
-            transforms.Normalize(mean=(0.5,), std=(0.5,)),
-        ]
-    )
-
-    return augmentation, evaluate
-
-
-def prepare_datasets(data_dir: Path) -> Tuple[datasets.MNIST, datasets.MNIST]:
-    train_base = datasets.MNIST(root=str(data_dir), train=True, download=True)
-    test_base = datasets.MNIST(root=str(data_dir), train=False, download=True)
-    return train_base, test_base
-
-
-def build_dataloaders(
-    train_dataset: Dataset,
-    eval_train_dataset: Dataset,
-    eval_test_dataset: Dataset,
-    batch_size: int,
-    num_workers: int,
-) -> Tuple[DataLoader, DataLoader, DataLoader]:
-    train_loader = DataLoader(
-        train_dataset,
-        batch_size=batch_size,
-        shuffle=True,
-        drop_last=True,
-        num_workers=num_workers,
-        pin_memory=torch.cuda.is_available(),
-    )
-
-    eval_train_loader = DataLoader(
-        eval_train_dataset,
-        batch_size=batch_size,
-        shuffle=False,
-        num_workers=num_workers,
-        pin_memory=torch.cuda.is_available(),
-    )
-
-    eval_test_loader = DataLoader(
-        eval_test_dataset,
-        batch_size=batch_size,
-        shuffle=False,
-        num_workers=num_workers,
-        pin_memory=torch.cuda.is_available(),
-    )
-
-    return train_loader, eval_train_loader, eval_test_loader
 
 
 def compute_embeddings(
@@ -261,33 +191,27 @@ def knn_accuracy(
     return accuracy
 
 
-def denormalize(images: torch.Tensor) -> torch.Tensor:
-    return images * 0.5 + 0.5
+def plot_training_and_knn(history: History, output_path: Path) -> None:
+    fig, (ax_loss, ax_knn) = plt.subplots(1, 2, figsize=(12, 4))
 
+    ax_loss.plot(history.epochs, history.loss, marker="o")
+    ax_loss.set_xlabel("Epoch")
+    ax_loss.set_ylabel("InfoNCE loss")
+    ax_loss.set_title("Training loss")
+    ax_loss.grid(True, linestyle="--", linewidth=0.5, alpha=0.5)
 
-def plot_training_curve(history: History, output_path: Path) -> None:
-    fig, ax = plt.subplots(figsize=(6, 4))
-    ax.plot(history.epochs, history.loss, marker="o")
-    ax.set_xlabel("Epoch")
-    ax.set_ylabel("InfoNCE loss")
-    ax.set_title("Training loss")
-    ax.grid(True, linestyle="--", linewidth=0.5, alpha=0.5)
-    fig.tight_layout()
-    fig.savefig(output_path)
-    plt.close(fig)
+    if history.knn_accuracy:
+        epochs, accuracies = zip(*history.knn_accuracy)
+        ax_knn.plot(epochs, accuracies, marker="o", color="tab:green")
+        ax_knn.set_ylim(0, 1.0)
+    else:
+        ax_knn.text(0.5, 0.5, "No k-NN results yet", ha="center", va="center")
 
+    ax_knn.set_xlabel("Epoch")
+    ax_knn.set_ylabel("Accuracy")
+    ax_knn.set_title("k-NN validation accuracy")
+    ax_knn.grid(True, linestyle="--", linewidth=0.5, alpha=0.5)
 
-def plot_knn_curve(history: History, output_path: Path) -> None:
-    if not history.knn_accuracy:
-        return
-    epochs, accuracies = zip(*history.knn_accuracy)
-    fig, ax = plt.subplots(figsize=(6, 4))
-    ax.plot(epochs, accuracies, marker="o", color="tab:green")
-    ax.set_xlabel("Epoch")
-    ax.set_ylabel("Accuracy")
-    ax.set_title("k-NN validation accuracy")
-    ax.set_ylim(0, 1.0)
-    ax.grid(True, linestyle="--", linewidth=0.5, alpha=0.5)
     fig.tight_layout()
     fig.savefig(output_path)
     plt.close(fig)
@@ -307,8 +231,9 @@ def plot_latent_space(
     labels_np = labels.numpy()
     images_np = denormalize(images).numpy()
 
-    fig, ax = plt.subplots(figsize=(6, 6))
-    scatter = ax.scatter(
+    fig, (ax_points, ax_images) = plt.subplots(1, 2, figsize=(12, 6), sharex=True, sharey=True)
+
+    scatter = ax_points.scatter(
         embeddings_np[:, 0],
         embeddings_np[:, 1],
         c=labels_np,
@@ -316,10 +241,14 @@ def plot_latent_space(
         s=6,
         alpha=0.4,
     )
-    ax.set_xlabel("z[0]")
-    ax.set_ylabel("z[1]")
-    ax.set_title("Latent distribution (validation)")
-    fig.colorbar(scatter, ax=ax, fraction=0.046, pad=0.04, label="digit")
+    ax_points.set_xlabel("z[0]")
+    ax_points.set_ylabel("z[1]")
+    ax_points.set_title("Latent distribution")
+    fig.colorbar(scatter, ax=ax_points, fraction=0.046, pad=0.04, label="digit")
+
+    ax_images.set_xlabel("z[0]")
+    ax_images.set_ylabel("z[1]")
+    ax_images.set_title("Latent thumbnails")
 
     num_images = min(max_images, embeddings_np.shape[0])
     if num_images > 0:
@@ -331,7 +260,13 @@ def plot_latent_space(
                 image = image.squeeze(0)
             zoom = 0.5
             ab = AnnotationBbox(OffsetImage(image, cmap="gray", zoom=zoom), embeddings_np[idx], frameon=False)
-            ax.add_artist(ab)
+            ax_images.add_artist(ab)
+
+    ax_images.set_xlim(ax_points.get_xlim())
+    ax_images.set_ylim(ax_points.get_ylim())
+    ax_images.set_xticks(np.linspace(*ax_images.get_xlim(), num=5))
+    ax_images.set_yticks(np.linspace(*ax_images.get_ylim(), num=5))
+    ax_images.grid(True, linestyle="--", linewidth=0.5, alpha=0.4)
 
     fig.tight_layout()
     fig.savefig(output_path)
@@ -352,49 +287,6 @@ def plot_embedding_norms(embeddings: torch.Tensor, output_path: Path) -> None:
     plt.close(fig)
 
 
-def plot_augmentations(
-    base_dataset: Dataset,
-    transform: transforms.Compose,
-    output_path: Path,
-    num_examples: int = 6,
-) -> None:
-    fig, axes = plt.subplots(num_examples, 3, figsize=(6, 2 * num_examples))
-    axes = axes.reshape(num_examples, 3)
-
-    for row in range(num_examples):
-        image, label = base_dataset[row]
-        aug_one = transform(image)
-        aug_two = transform(image)
-
-        original_np = np.array(image)
-        aug_one_np = denormalize(aug_one).squeeze(0).numpy()
-        aug_two_np = denormalize(aug_two).squeeze(0).numpy()
-
-        axes[row, 0].imshow(original_np, cmap="gray")
-        axes[row, 0].set_title(f"label {label}")
-        axes[row, 0].axis("off")
-
-        axes[row, 1].imshow(np.clip(aug_one_np, 0.0, 1.0), cmap="gray")
-        axes[row, 1].set_title("aug 1")
-        axes[row, 1].axis("off")
-
-        axes[row, 2].imshow(np.clip(aug_two_np, 0.0, 1.0), cmap="gray")
-        axes[row, 2].set_title("aug 2")
-        axes[row, 2].axis("off")
-
-    fig.suptitle("Augmentation samples")
-    fig.tight_layout()
-    fig.savefig(output_path)
-    plt.close(fig)
-
-
-def maybe_subset(dataset: Dataset, max_samples: int) -> Dataset:
-    if max_samples <= 0 or max_samples >= len(dataset):
-        return dataset
-    indices = torch.randperm(len(dataset))[:max_samples]
-    return Subset(dataset, indices.tolist())
-
-
 def train(config: TrainConfig) -> None:
     device = torch.device("cuda" if config.cuda and torch.cuda.is_available() else "cpu")
     output_dir = Path(config.output_dir)
@@ -404,6 +296,8 @@ def train(config: TrainConfig) -> None:
 
     augmentation_transform, eval_transform = build_transforms()
     train_base, test_base = prepare_datasets(Path(config.data_dir))
+
+    train_base = maybe_subset(train_base, config.train_subset_size)
 
     contrastive_dataset = ContrastivePairDataset(train_base, augmentation_transform)
     eval_train_dataset = SingleViewDataset(train_base, eval_transform)
@@ -420,7 +314,11 @@ def train(config: TrainConfig) -> None:
         num_workers=config.num_workers,
     )
 
-    model = TinyMNISTProjector(projection_dim=config.projection_dim, hidden_dim=config.hidden_dim)
+    model = TinyMNISTProjector(
+        projection_dim=config.projection_dim,
+        hidden_dim=config.hidden_dim,
+        normalize_output=config.normalize_projection,
+    )
     model.to(device)
 
     optimizer = torch.optim.Adam(model.parameters(), lr=config.lr, weight_decay=config.weight_decay)
@@ -441,7 +339,12 @@ def train(config: TrainConfig) -> None:
             z_one = model(x_one)
             z_two = model(x_two)
 
-            loss = info_nce_loss(z_one, z_two, temperature=config.temperature)
+            loss = info_nce_loss(
+                z_one,
+                z_two,
+                temperature=config.temperature,
+                normalize=config.normalize_projection,
+            )
 
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
@@ -459,8 +362,7 @@ def train(config: TrainConfig) -> None:
             accuracy = knn_accuracy(train_embeddings, train_labels, test_embeddings, test_labels, k=config.knn_k)
             history.add_knn_accuracy(epoch, accuracy)
 
-            plot_training_curve(history, output_dir / "training_loss.png")
-            plot_knn_curve(history, output_dir / "knn_accuracy.png")
+            plot_training_and_knn(history, output_dir / "training_knn.png")
 
             plot_latent_space(
                 test_embeddings[: config.latent_plot_samples],
@@ -500,7 +402,7 @@ if __name__ == "__main__":
         # output_dir="./outputs",
         epochs=20,
         eval_interval=1,
-        latent_plot_images=60,
+        latent_plot_images=100,
         cuda=False,
     )
     main(run_config)
