@@ -615,6 +615,7 @@ if __name__ == "__main__":
         eval_interval=5,
         contrastive_weight=1,
         reconstruction_weight=0,
-        hinge_weight=1
+        hinge_weight=1, 
+        temperature=.2
     )
     main(run_config)

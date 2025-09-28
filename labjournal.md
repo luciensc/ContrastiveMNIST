@@ -1,4 +1,4 @@
-vague goal: use some SSL methods to obtain latent 2d representations of MNIST that are clustered reasonably well by number.
+vague goal: use some SSL methods to obtain latent 2d representations of MNIST that are clustered reasonably well by label, without using the labels.
 
 
 
@@ -89,14 +89,24 @@ v promising!!
 now, the next goal is to:
 
 ### try to improve global coherence
+should be visible by higher k20 knn, and also be clear from visual assessment of latent space
+
 ideas: 
 - temperature?
 - regularisation: don't start at L2 > 1, just use L2 reg
 - (noise in latent space? might be equivalent to L2)
 - batch size
 
+experiment: increase batch size from 256 to 512 **run_20250928_163340_batchsz_incr**
+idea: see more examples at a time -> better global view?
+by knn metric, slightly worse at 46% k20.
 
 
+experiment: decrease temperature to .2 **run_20250928_170331_temp02**
+-> peak knn20 @ 50%
+
+experiment: add L2 regularisation starting at 0, without grace period up to 1
+expectation: should cluster the space more tightly together
 
 ---
 
