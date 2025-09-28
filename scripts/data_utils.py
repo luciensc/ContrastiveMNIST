@@ -47,7 +47,7 @@ def build_transforms() -> Tuple[transforms.Compose, transforms.Compose]:
 
     augmentation = transforms.Compose(
         [
-            transforms.RandomResizedCrop(size=28, scale=(0.4, 1.0), ratio=(0.8, 1.2)),
+            transforms.RandomResizedCrop(size=28, scale=(0.9, 1.0), ratio=(0.95, 1.05)),
             # transforms.RandomApply([transforms.ColorJitter(brightness=0.5, contrast=0.5)], p=0.7),
             # transforms.RandomAffine(
             #     degrees=25,

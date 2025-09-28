@@ -36,7 +36,13 @@ looking at the augmentations, the augments barely imply the invariances of inter
 new run: more aggressive resize transformation, still nothing else: **run_20250928_113029_50E_more_resize**:
 peak k20 @ 25%
 
-try a run with less resizing: 
+try a run with barely any augmentation (only resizing): **run_20250928_143754_50E_less_resize**
+knn accuracy actually decreases with training! ? upon retrospective observation, same happens with the previous run "more_resize" - inital performance is better than after 50E
+maybe random projection of extremely similar images is already not too bad? and training just start encoding other stuff that we don't care about as it pertains to the numbers?
+
+let's try a few experiments with some other augmentations
+
+
 
 
 
