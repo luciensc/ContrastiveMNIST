@@ -47,19 +47,21 @@ def build_transforms() -> Tuple[transforms.Compose, transforms.Compose]:
 
     augmentation = transforms.Compose(
         [
-            # transforms.RandomResizedCrop(size=28, scale=(0.3, 1.0), ratio=(0.8, 1.2)),
-            transforms.RandomApply([transforms.ColorJitter(brightness=0.5, contrast=0.5)], p=0.7),
-            # transforms.RandomAffine(
-            #     degrees=25,
-            #     translate=(0.2, 0.2),
-            #     shear=15,
-            #     fill=0,
-            # ),
-            transforms.RandomApply([transforms.RandomPerspective(distortion_scale=0.5)], p=0.5),
-            transforms.RandomApply([transforms.GaussianBlur(kernel_size=5, sigma=(0.1, 2.0))], p=0.5),
             transforms.ToTensor(),
-            # transforms.RandomErasing(p=0.6, scale=(0.02, 0.05), ratio=(0.5,1,5 ), value=0.0),
-            transforms.Normalize(mean=(0.5,), std=(0.5,)),
+            transforms.RandomErasing(p=0.6, scale=(0.01, 0.02), ratio=(0.5,1,5 ), value=0.0),
+            transforms.RandomApply([transforms.GaussianBlur(kernel_size=3, sigma=(0.01, .3))], p=0.5),
+            # transforms.RandomResizedCrop(size=28, scale=(0.3, 1.0), ratio=(0.8, 1.2)),
+            transforms.RandomAffine(
+                degrees=15,
+                # translate=(0.05, 0.05),
+                shear=15,
+                fill=0,
+            ),
+            transforms.RandomApply([transforms.ColorJitter(brightness=.5, contrast=3.0)], p=0.6), # 1 means unchanged I think
+
+            # transforms.RandomApply([transforms.RandomPerspective(distortion_scale=0.5)], p=0.5),
+            
+            # transforms.Normalize(mean=(0.5,), std=(0.5,)),
         ]
     )
 

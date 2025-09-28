@@ -61,11 +61,39 @@ so maybe less is more.
 
 I need to look at the variation amongst the original pictures and try to replicate augments that simulate that.
 
-observation after run: hovering around 40% @50E since the start.
+observation after run: hovering around 40% @50E since the start.**run_20250928_152556_50E_3transforms**
 -> clearly, together the three transforms are at least useful, and very quickly so. though they don't allow pushing beyond 40%.
 
 
+### next step: observing 'natural' variation among MNIST: 
+- line thickness is an important degree of variation
+- lines touching vs not
+- smooth borders vs not
+- size varies slightly
+- angle varies strongly
+- digits are always well-centered - x,y, invariance is useless
 
+
+### next experiment, trying to emulate natural variation:
+- tweaked colorjitter (brightness and contrast)  - variation should cover line thickness, line border smoothness
+- re-added affine transformations, but removed translations and reduced rotation and shearing effect size
+- rare weak gaussian blur to affect overall smoothness
+- kept random erasing, but limited to very small blocks - mimic idiosyncracy eg wrt lines touching etc
+- changed order of transformations to not get weird artefacts like before
+
+results: much better behaved latent space. ~49% k20 after 50E, and k1=40%
+v promising!!
+**run_20250928_161218_50E_manual_transform_optim**
+
+
+now, the next goal is to:
+
+### try to improve global coherence
+ideas: 
+- temperature?
+- regularisation: don't start at L2 > 1, just use L2 reg
+- (noise in latent space? might be equivalent to L2)
+- batch size
 
 
 
