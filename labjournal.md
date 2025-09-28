@@ -26,11 +26,19 @@ see also e.g. JEPR architecture: evaluating loss in latent space seems the way t
 ran again reconstructive vs contrastive for 50E to generate csv loss files with new logging function
 for easier comparison later
 
-
-
-
-
 ### disentangling effects of different augmentations
+look for minimal configuration that still does something: 
+
+keep random resized crop -> might teach invariance wrt scale and ~ position (though not orientation): **run_20250928_111740_50E_resize_only**
+-> doesn't seem to work well at all. after 50E, peak ~ 30% knn20.
+looking at the augmentations, the augments barely imply the invariances of interest - not aggressive enough.
+
+new run: more aggressive resize transformation, still nothing else: **run_20250928_113029_50E_more_resize**:
+peak k20 @ 25%
+
+try a run with less resizing: 
+
+
 
 
 
