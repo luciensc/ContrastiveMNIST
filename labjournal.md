@@ -21,6 +21,13 @@ contrastive learning gets closer to the heart of what we care about with by havi
 maybe if reconstructive loss didn't aim to reconstruct noisy image, but the original, this would work better, but seems unlikely - applying the loss in latent space enables optimising the objective that we care about in latent space, whereas reconstructing to pixel space doesn't teach anything about e.g. pos. invariance etc.
 see also e.g. JEPR architecture: evaluating loss in latent space seems the way to go.
 
+**run_20250928_103852_50E_reconstructive**, **run_20250928_105308_50E_contrastive**:
+
+ran again reconstructive vs contrastive for 50E to generate csv loss files with new logging function
+for easier comparison later
+
+
+
 
 
 ### disentangling effects of different augmentations

@@ -2,6 +2,7 @@
 """Contrastive learning baseline on MNIST with a tiny 2D projection head."""
 from __future__ import annotations
 
+import csv
 import random
 from dataclasses import dataclass, asdict
 from datetime import datetime
@@ -101,6 +102,42 @@ class History:
 
     def has_knn(self) -> bool:
         return any(self.knn_accuracy[k] for k in self.knn_k_values)
+
+
+def export_history_to_csv(history: History, csv_path: Path) -> None:
+    """Persist the training history so plots can be regenerated offline."""
+
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+
+    knn_by_epoch: Dict[int, Dict[int, float]] = {}
+    for k_value, records in history.knn_accuracy.items():
+        knn_by_epoch[k_value] = {epoch: acc for epoch, acc in records}
+
+    fieldnames = [
+        "epoch",
+        "loss",
+        "contrastive",
+        "reconstruction",
+        "hinge",
+    ] + [f"knn_k_{k}" for k in history.knn_k_values]
+
+    rows: List[Dict[str, float]] = []
+    for idx, epoch in enumerate(history.epochs):
+        row: Dict[str, float] = {
+            "epoch": epoch,
+            "loss": history.loss[idx],
+            "contrastive": history.contrastive[idx] if idx < len(history.contrastive) else float("nan"),
+            "reconstruction": history.reconstruction[idx] if idx < len(history.reconstruction) else float("nan"),
+            "hinge": history.hinge[idx] if idx < len(history.hinge) else float("nan"),
+        }
+        for k in history.knn_k_values:
+            row[f"knn_k_{k}"] = knn_by_epoch.get(k, {}).get(epoch, float("nan"))
+        rows.append(row)
+
+    with csv_path.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def set_seed(seed: int) -> None:
@@ -518,6 +555,7 @@ def train(config: TrainConfig) -> None:
             history.add_knn_accuracy(epoch, knn_results)
 
             plot_training_and_knn(history, run_output_dir / "training_knn.png")
+            export_history_to_csv(history, run_output_dir / "metrics_history.csv")
 
             plot_latent_space(
                 test_embeddings[: config.latent_plot_samples],
@@ -573,10 +611,10 @@ if __name__ == "__main__":
         # output_dir="./outputs",
         train_subset_size=5_000,
         lr=1e-3,
-        epochs=500,
+        epochs=50,
         eval_interval=5,
-        contrastive_weight=0,
-        reconstruction_weight=1,
+        contrastive_weight=1,
+        reconstruction_weight=0,
         hinge_weight=1
     )
     main(run_config)
