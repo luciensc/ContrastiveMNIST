@@ -575,7 +575,8 @@ if __name__ == "__main__":
         lr=1e-3,
         epochs=500,
         eval_interval=5,
-        reconstruction_weight=10,
+        contrastive_weight=0,
+        reconstruction_weight=1,
         hinge_weight=1
     )
     main(run_config)

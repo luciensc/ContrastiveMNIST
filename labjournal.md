@@ -3,9 +3,41 @@ on 5k training data, with current setup we reach ~ 50% val acc with kNN5 after 
 
 ### add recon loss, constraint on latent space
 
+**outputs/run_20250927_180032**
+contrastive only: even after 200E, max around 55% accuracy wk20, k1=47%
+however, latent space looks pretty plausible.
+
+compare with reconstructive loss only:
+**outputs/run_20250927_190905**:
+after 50E: k20=38%; contrastive had reached same milestone at ~ 30E or earlier!
+after 100E: k20 peak is still < 40%, where contrastive had reached ~ 50% by then
+latent space looks much less well structured (irregular density, not using full unit circle, less clear clusters)
+
+**-> conclusion: latent space obtained by contrastive loss is better for label recovery**
+speculation: reconstruction requires encoding a lot more info in latent space than would be necessary for class identitiy.
+contrastive learning gets closer to the heart of what we care about with by having to learn positional invariance etc. as robustness to augmentations.
 
 
-idea: compare val accuracies with various types of augmentation, reconstruction loss, etc
+maybe if reconstructive loss didn't aim to reconstruct noisy image, but the original, this would work better, but seems unlikely - applying the loss in latent space enables optimising the objective that we care about in latent space, whereas reconstructing to pixel space doesn't teach anything about e.g. pos. invariance etc.
+see also e.g. JEPR architecture: evaluating loss in latent space seems the way to go.
+
+
+
+### disentangling effects of different augmentations
+
+
+
+
+---
+
+
+
+idea: compare val accuracies with various types of augmentation
 -> get a feeling for effective levers
+
+temp annealing?
+
+add noise to latent space -> enfore more well-behaved structure?
+gram matrix??
 
 future: also try small transformer???
