@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import torch
@@ -47,16 +47,16 @@ def build_transforms() -> Tuple[transforms.Compose, transforms.Compose]:
 
     augmentation = transforms.Compose(
         [
-            transforms.RandomResizedCrop(size=28, scale=(0.9, 1.0), ratio=(0.95, 1.05)),
-            # transforms.RandomApply([transforms.ColorJitter(brightness=0.5, contrast=0.5)], p=0.7),
+            # transforms.RandomResizedCrop(size=28, scale=(0.3, 1.0), ratio=(0.8, 1.2)),
+            transforms.RandomApply([transforms.ColorJitter(brightness=0.5, contrast=0.5)], p=0.7),
             # transforms.RandomAffine(
             #     degrees=25,
             #     translate=(0.2, 0.2),
             #     shear=15,
             #     fill=0,
             # ),
-            # transforms.RandomApply([transforms.RandomPerspective(distortion_scale=0.5)], p=0.5),
-            # transforms.RandomApply([transforms.GaussianBlur(kernel_size=5, sigma=(0.1, 2.0))], p=0.5),
+            transforms.RandomApply([transforms.RandomPerspective(distortion_scale=0.5)], p=0.5),
+            transforms.RandomApply([transforms.GaussianBlur(kernel_size=5, sigma=(0.1, 2.0))], p=0.5),
             transforms.ToTensor(),
             # transforms.RandomErasing(p=0.6, scale=(0.02, 0.05), ratio=(0.5,1,5 ), value=0.0),
             transforms.Normalize(mean=(0.5,), std=(0.5,)),
@@ -164,6 +164,59 @@ def plot_augmentations(
         plt.close(fig)
 
 
+def plot_digit_examples(
+    dataset: Dataset,
+    output_path: Optional[Path],
+    examples_per_digit: int = 6,
+) -> None:
+    """Display a small grid of raw images for each digit label."""
+
+    import matplotlib.pyplot as plt
+
+    target_counts: Dict[int, int] = {digit: 0 for digit in range(10)}
+    selections: Dict[int, List[np.ndarray]] = {digit: [] for digit in range(10)}
+
+    for image, label in dataset:
+        label = int(label)
+        if label not in target_counts:
+            continue
+        if target_counts[label] >= examples_per_digit:
+            continue
+        selections[label].append(np.array(image))
+        target_counts[label] += 1
+        if all(count >= examples_per_digit for count in target_counts.values()):
+            break
+
+    # fall back to shorter rows if the dataset subset is too small
+    realised_per_digit = {digit: len(images) for digit, images in selections.items()}
+    max_examples = max(realised_per_digit.values()) if selections else 0
+    if max_examples == 0:
+        raise ValueError("No images available to plot digit examples")
+
+    fig, axes = plt.subplots(10, max_examples, figsize=(1.6 * max_examples, 1.4 * 10))
+    axes = np.array(axes).reshape(10, max_examples)
+
+    for digit in range(10):
+        images = selections[digit]
+        for col in range(max_examples):
+            ax = axes[digit, col]
+            if col < len(images):
+                ax.imshow(images[col], cmap="gray")
+            ax.axis("off")
+            if col == 0:
+                ax.set_ylabel(f"{digit}", rotation=0, labelpad=25, va="center")
+
+    fig.suptitle("MNIST digit examples")
+    fig.tight_layout()
+
+    if output_path is not None:
+        fig.savefig(output_path)
+        plt.close(fig)
+    else:
+        plt.show()
+        plt.close(fig)
+
+
 def maybe_subset(dataset: Dataset, max_samples: int) -> Dataset:
     """Optionally down-sample a dataset to the requested size."""
 
@@ -176,9 +229,11 @@ def maybe_subset(dataset: Dataset, max_samples: int) -> Dataset:
 if __name__ == "__main__":
     data_dir = Path("./data")
     output_path: Optional[Path] = None
+    digit_examples_path: Optional[Path] = None
     num_examples = 10
     num_views = 10
     train_subset = 1_000
+    examples_per_digit = 6
 
     augmentation_transform, _ = build_transforms()
     train_base, test_base = prepare_datasets(data_dir)
@@ -191,6 +246,12 @@ if __name__ == "__main__":
         output_path=output_path,
         num_examples=num_examples,
         num_views=num_views,
+    )
+
+    plot_digit_examples(
+        dataset=train_base,
+        output_path=digit_examples_path,
+        examples_per_digit=examples_per_digit,
     )
 
     num_train = len(train_base)

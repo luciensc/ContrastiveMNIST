@@ -1,7 +1,11 @@
+vague goal: use some SSL methods to obtain latent 2d representations of MNIST that are clustered reasonably well by number.
+
+
+
 ### first experiments with contrastive loss (infoNCE) on ~ 5k mnist training images
 on 5k training data, with current setup we reach ~ 50% val acc with kNN5 after ~ 70E
 
-### add recon loss, constraint on latent space
+### add recon loss, constraint on latent space, changes to eval method
 
 **outputs/run_20250927_180032**
 contrastive only: even after 200E, max around 55% accuracy wk20, k1=47%
@@ -40,8 +44,25 @@ try a run with barely any augmentation (only resizing): **run_20250928_143754_50
 knn accuracy actually decreases with training! ? upon retrospective observation, same happens with the previous run "more_resize" - inital performance is better than after 50E
 maybe random projection of extremely similar images is already not too bad? and training just start encoding other stuff that we don't care about as it pertains to the numbers?
 
-let's try a few experiments with some other augmentations
+let's try a few other augments:
+- even more resizing: qualitatively similar - run_20250928_145546_50E_even_more_resize
+- no resizing, instead color jitter, rotation, perspective, blur - **run_20250928_150558_50E_other_augments**
+--> and we recover the original behaviour where knn acc improves from ~ 25 to ~ 41%!!??
+--> perform ablation to minimal functional set of augmentation(s)
+new hypothesis: 'affine transformations' is the core function for invariance wrt position and angle. different sizes etc are kinda irrelevant bc all MNIST digits are similarly sized - angle and maybe position are much more significant
 
+- affine only run: **run_20250928_151725_50E_affine_transf**: nope, also stagnant performance...????
+
+- colorjitter, perspective, blur: 
+hypothesis: perspective still introduces a lot of variation eg in size. but at this point I have no idea what really might be driving behaviour. in hindsight though, not only is MNIST +- size normalised, but also +- centered. so I see why at least the x,y shifting of the affine transformations wasn't too useful.
+
+looking back, maybe the "less resize" run wasn't actually that bad - after the first epoch, it had already reached > 40%. other augmentations didn't do that.
+so maybe less is more.
+
+I need to look at the variation amongst the original pictures and try to replicate augments that simulate that.
+
+observation after run: hovering around 40% @50E since the start.
+-> clearly, together the three transforms are at least useful, and very quickly so. though they don't allow pushing beyond 40%.
 
 
 
