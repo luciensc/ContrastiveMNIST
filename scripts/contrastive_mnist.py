@@ -224,8 +224,7 @@ def info_nce_loss(
 
 def hinge_penalty(z: torch.Tensor) -> torch.Tensor:
     norms = z.norm(dim=1)
-    overflow = F.relu(norms - 1.0)
-    return (overflow ** 2).mean()
+    return (norms ** 2).mean()
 
 
 def compute_embeddings(
@@ -595,7 +594,7 @@ def train(config: TrainConfig) -> None:
     }, run_output_dir / "checkpoint.pt")
 
     print(f"Artifacts for this run stored in {run_output_dir}")
-
+5
 
 def main(config: TrainConfig | None = None) -> None:
     """Run the contrastive learner with either a provided or default configuration."""

@@ -105,19 +105,18 @@ by knn metric, slightly worse at 46% k20.
 experiment: decrease temperature to .2 **run_20250928_170331_temp02**
 -> peak knn20 @ 50%
 
-experiment: add L2 regularisation starting at 0, without grace period up to 1
+experiment: add L2 regularisation starting at 0, without grace period up to 1 - **run_20250928_174359_l2regularisation**
 expectation: should cluster the space more tightly together
+-> peak knn20 @ 54%!!
+best for 50E so far I believe
 
 ---
 
 
-
-idea: compare val accuracies with various types of augmentation
--> get a feeling for effective levers
-
 temp annealing?
 
 add noise to latent space -> enfore more well-behaved structure?
+
 gram matrix??
 
 future: also try small transformer???
